@@ -64,35 +64,6 @@ fun NotificationsScreen(vm: DeckViewModel, onBack: () -> Unit) {
 
             HorizontalDivider()
 
-            // Notif « Miami en direct »
-            var miamiLive by remember { mutableStateOf(MiamiLive.enabled(context)) }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Notif Miami en direct", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "Une notification permanente avec tes chaînes miami en live, mise à jour en continu, visible aussi sur l'écran de verrouillage." +
-                            if (status.miamiMode) "" else " Elle ne s'affiche que quand le mode Miami 🌴 est actif.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Switch(checked = miamiLive, onCheckedChange = { miamiLive = it; MiamiLive.setEnabled(context, it) })
-            }
-            if (miamiLive) {
-                // Pour rester affichée en entier sur l'écran de verrouillage, Android doit la « mettre en avant »
-                var promotion by remember { mutableStateOf(MiamiLive.promotionStatus(context)) }
-                Text(promotion, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (Build.VERSION.SDK_INT >= 36) OutlinedButton(onClick = {
-                        context.startActivity(
-                            Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName),
-                        )
-                    }) { Text("Réglage Android") }
-                    TextButton(onClick = { promotion = MiamiLive.promotionStatus(context) }) { Text("Revérifier") }
-                }
-            }
-
-            HorizontalDivider()
-
             // Où part chaque type d'alerte
             Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Text("Où envoyer les alertes", style = MaterialTheme.typography.titleMedium)
@@ -148,7 +119,7 @@ fun NotificationsScreen(vm: DeckViewModel, onBack: () -> Unit) {
                 Column(Modifier.weight(1f)) {
                     Text("Couleurs du fond d'écran", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        if (Build.VERSION.SDK_INT >= 31) "Hors mode Miami, l'appli reprend les couleurs de ton fond d'écran."
+                        if (Build.VERSION.SDK_INT >= 31) "L'appli reprend les couleurs de ton fond d'écran."
                         else "Nécessite Android 12 ou plus récent.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

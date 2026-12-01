@@ -72,7 +72,6 @@ data class Channel(
     val boostersToday: Int,     // boosters distribués aujourd'hui sur la chaîne (somme des drops repérés)
 ) {
     val banned get() = sanction == "ban"
-    val miami get() = groups.any { it.equals("miami", ignoreCase = true) }
     val noCard get() = cards.isEmpty()
     val todo get() = live != null && !watched && !banned
     val joined get() = state == "joined" || state == "joining"
@@ -82,7 +81,6 @@ data class InboxItem(val id: String, val kind: String, val title: String, val bo
 
 data class DeckStatus(
     val channels: List<Channel>,
-    val miamiMode: Boolean,
     val inbox: List<InboxItem>,
     val ircConnected: Boolean,
     val ircPaused: Boolean,
@@ -179,7 +177,6 @@ fun parseStatus(j: JSONObject): DeckStatus {
     } ?: emptyList()
     return DeckStatus(
         channels = channels,
-        miamiMode = j.optJSONObject("settings")?.optBoolean("miamiMode") == true,
         inbox = inbox,
         ircConnected = j.optJSONObject("irc")?.optBoolean("connected") == true,
         ircPaused = j.optJSONObject("irc")?.optBoolean("paused") == true,

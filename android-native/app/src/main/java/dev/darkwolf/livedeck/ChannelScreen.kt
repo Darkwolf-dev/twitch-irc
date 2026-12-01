@@ -48,7 +48,7 @@ fun ChannelScreen(c: Channel, vm: DeckViewModel, initialTab: ChannelTab = Channe
                 navigationIcon = { IconButton(onClick = onBack) { Text("←", style = MaterialTheme.typography.titleLarge) } },
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Avatar(c, vm.status?.miamiMode == true, size = 32)
+                        Avatar(c, size = 32)
                         Text(c.displayName, fontWeight = FontWeight.Bold)
                     }
                 },

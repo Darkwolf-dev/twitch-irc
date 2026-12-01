@@ -47,6 +47,8 @@ class DeckApplication : Application() {
         }
         WidgetWorker.schedule(this)
         val manager = getSystemService(NotificationManager::class.java)
+        // Ancienne notif permanente retirée : son canal (et la notif encore affichée) disparaissent
+        listOf("miami_live", "miami_live_v2").forEach(manager::deleteNotificationChannel)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_ALERTS, "Alertes", NotificationManager.IMPORTANCE_HIGH).apply {
                 description = "Débuts de live, mentions, sécurité"
@@ -62,21 +64,24 @@ class DeckApplication : Application() {
 
 fun deckPrefs(context: Context) = context.getSharedPreferences("deck", Context.MODE_PRIVATE)
 
+/** Donne au serveur l'identifiant Firebase du téléphone (notifications de l'appli). */
+suspend fun registerFcmToken(context: Context, fcmToken: String? = deckPrefs(context).getString("fcmToken", null)) {
+    fcmToken ?: return
+    deckPrefs(context).edit().putString("fcmToken", fcmToken).apply()
+    val api = Api(deckPrefs(context))
+    if (api.token == null) return
+    runCatching { api.call("/app/fcm", JSONObject().put("token", fcmToken)) }
+}
+
 /** Réception des alertes envoyées par le serveur du panneau. */
 class DeckMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
         // Nouvel identifiant Firebase : le serveur doit le connaître pour nous écrire
-        runBlocking { MiamiLive.register(this@DeckMessagingService, token) }
+        runBlocking { registerFcmToken(this@DeckMessagingService, token) }
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
         val d = message.data
-        // Mise à jour de la notif « Miami en direct » (pas une alerte)
-        if (d["type"] == "miami") {
-            MiamiLive.update(this, d["channels"] ?: "[]")
-            runBlocking { refreshWidgets(this@DeckMessagingService) }
-            return
-        }
         val title = d["title"] ?: "Twitch Deck"
         val body = d["body"].orEmpty()
         val channel = d["channel"]

@@ -109,7 +109,6 @@ function logout(message) {
   $("account-menu").hidden = true;
   $("open-settings").hidden = true;
   $("open-drops").hidden = true;
-  $("miami-toggle").hidden = true;
   $("inbox-wrap").hidden = true;
   $("profile-box").hidden = true;
   if ($("settings-dialog").open) $("settings-dialog").close();
@@ -364,14 +363,7 @@ function visibleChannels() {
       if (view.startsWith("group:")) return c.groups.includes(view.slice(6));
       return true;
     })
-    .sort(miamiFirst(view === "todo" ? byTodo : SORTS[$("sort").value] ?? SORTS.status));
-}
-
-// Mode Miami : les chaînes miami en live passent en tête, quel que soit le tri choisi
-const isMiamiLive = (c) => Boolean(c.live && c.groups.some((g) => g.toLowerCase() === "miami"));
-function miamiFirst(sort) {
-  if (lastStatus.settings.miamiMode !== true) return sort;
-  return (a, b) => (isMiamiLive(b) - isMiamiLive(a)) || sort(a, b);
+    .sort(view === "todo" ? byTodo : SORTS[$("sort").value] ?? SORTS.status);
 }
 
 // Rang « statut » : en live et activées, en live désactivées, en live marquées « fini »,
@@ -673,8 +665,7 @@ function renderChannel(channel) {
   }), el("span"));
 
   const classes = [channel.enabled ? "on" : "off", channel.live ? "live" : "idle", channel.watched && "watched",
-    dialog.name === channel.name && "selected",
-    channel.groups.some((g) => g.toLowerCase() === "miami") && "miami"];
+    dialog.name === channel.name && "selected"];
   return el("li", {
     class: classes.filter(Boolean).join(" "),
     onclick: (e) => {
@@ -1051,20 +1042,7 @@ function renderChannelSettings(channel) {
 function renderGroupTabs() {
   const container = $("group-tabs");
   container.replaceChildren();
-  // Mode Miami : le groupe miami devient la première vue (avant « Toutes ») et quitte la liste des groupes
-  const miamiGroup = lastStatus.settings.miamiMode === true
-    ? lastStatus.groups.find((g) => g.name.toLowerCase() === "miami") : null;
-  $("miami-view")?.remove();
-  if (miamiGroup) {
-    const active = view === `group:${miamiGroup.name}`;
-    document.querySelector('.v2-nav[data-view="all"]').before(el("button", {
-      type: "button", id: "miami-view",
-      class: `v2-nav miami-view${active ? " active" : ""}`,
-      "aria-pressed": String(active),
-      onclick: () => setView(active ? "all" : `group:${miamiGroup.name}`),
-    }, "🌴 Miami", el("span", { class: "n" }, String(miamiGroup.count))));
-  }
-  const groups = lastStatus.groups.filter((g) => g !== miamiGroup);
+  const groups = lastStatus.groups;
   if (groups.length) container.append(el("p", { class: "v2-nav-title" }, "Groupes"));
   for (const group of groups) {
     const active = view === `group:${group.name}`;
@@ -1092,10 +1070,6 @@ function renderSettings() {
   input.max = String(lastStatus.limits.active);
   // Ne pas écraser ce que l'utilisateur est en train de taper
   if (document.activeElement !== input) input.value = String(lastStatus.settings.maxConcurrent);
-  const miami = lastStatus.settings.miamiMode === true;
-  document.body.classList.toggle("miami", miami);
-  setMiamiThemeColor(miami);
-  $("miami-toggle").setAttribute("aria-pressed", String(miami));
   const prio = $("priority-group");
   if (document.activeElement !== prio) {
     const current = lastStatus.settings.priorityGroup;
@@ -1474,23 +1448,6 @@ $("drops-manual").addEventListener("submit", async (e) => {
 
 $("open-drops").addEventListener("click", openDrops);
 
-// « 🌴 Mode Miami activé : 46 chaînes surveillées (37 sans carte, 9 miami) »
-function miamiSummary() {
-  const isMiami = (c) => c.groups.some((g) => g.toLowerCase() === "miami");
-  const noCard = lastStatus.channels.filter((c) => !c.cards.length).length;
-  const miami = lastStatus.channels.filter(isMiami).length;
-  const total = lastStatus.channels.filter((c) => !c.cards.length || isMiami(c)).length;
-  return `🌴 Mode Miami activé : ${total} chaîne${total > 1 ? "s" : ""} surveillée${total > 1 ? "s" : ""} (${noCard} sans carte, ${miami} miami)`;
-}
-
-// Barre du navigateur (téléphone) : violet rosé en mode Miami, couleurs d'origine sinon
-const themeMetas = [...document.querySelectorAll('meta[name="theme-color"]')].map((m) => [m, m.content]);
-function setMiamiThemeColor(on) {
-  for (const [meta, original] of themeMetas) {
-    meta.content = on ? (meta.media.includes("dark") ? "#2a0f2e" : "#f7d9e8") : original;
-  }
-}
-
 // --- Notifications push (Android, PC) ---
 
 const PUSH_ROUTE_LABELS = { discord: "Discord seulement", push: "Push seulement", both: "Discord + push" };
@@ -1591,21 +1548,6 @@ $("push-enable").addEventListener("click", () => {
 $("push-test").addEventListener("click", () =>
   pushAction(() => api("/push/test", {}), "Test envoyé : la notification devrait apparaître dans quelques secondes."));
 
-// Mode Miami en un clic depuis l'en-tête
-$("miami-toggle").addEventListener("click", async () => {
-  const btn = $("miami-toggle");
-  const on = !(lastStatus?.settings.miamiMode === true);
-  btn.disabled = true;
-  try {
-    await api("/settings", { miamiMode: on });
-    await refresh();
-    showToast(on ? miamiSummary() : "Mode Miami désactivé : alertes de live habituelles");
-  } catch (err) {
-    if (err.message !== "auth") $("error").textContent = `⚠ ${err.message}`;
-  } finally {
-    btn.disabled = false;
-  }
-});
 $("drops-close").addEventListener("click", () => $("drops-dialog").close());
 $("drops-dialog").addEventListener("click", (e) => { if (e.target === $("drops-dialog")) $("drops-dialog").close(); });
 
@@ -1941,7 +1883,6 @@ async function loadMe() {
     $("account").hidden = false;
     $("open-settings").hidden = false;
     $("open-drops").hidden = false;
-    $("miami-toggle").hidden = false;
     $("inbox-wrap").hidden = false;
     $("profile-box").hidden = false;
   } catch (err) {

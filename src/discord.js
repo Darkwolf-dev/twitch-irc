@@ -145,25 +145,23 @@ class MentionNotifier {
   }
 
   // Un favori vient de passer en live. mode : "on" (message) ou "ping" (message + mention)
-  liveAlert(channel, info, mode, { noCard = false, miami = false, avatar = null } = {}) {
-    const { miamiMode } = this.getSettings();
-    const palm = miamiMode ? "🌴 " : "";
+  liveAlert(channel, info, mode, { noCard = false, avatar = null } = {}) {
     if (!this.canSend("live") || mode === "off") return;
     this.log.log(`[discord] Alerte live : ${channel}`);
     const url = `https://www.twitch.tv/${encodeURIComponent(channel)}`;
     this.deliver("live", {
-      summary: `${palm}🔴 ${info.displayName || channel} est en live${info.game ? ` sur ${info.game}` : ""}${info.title ? ` : ${info.title}` : ""}`,
+      summary: `🔴 ${info.displayName || channel} est en live${info.game ? ` sur ${info.game}` : ""}${info.title ? ` : ${info.title}` : ""}`,
       embeds: [{
-        author: { name: `${palm}${info.displayName || channel} est en live` },
+        author: { name: `${info.displayName || channel} est en live` },
         title: info.title?.slice(0, 250) || `Ouvrir ${channel}`,
         url,
-        description: [info.game && `🎮 ${info.game}`, noCard && "🃏 Aucune carte de ce streamer", miami && "🌴 Groupe miami"].filter(Boolean).join("\n") || undefined,
+        description: [info.game && `🎮 ${info.game}`, noCard && "🃏 Aucune carte de ce streamer"].filter(Boolean).join("\n") || undefined,
         image: info.thumbnail ? { url: `${info.thumbnail}?t=${Date.now()}` } : undefined,
-        color: miamiMode ? 0xff4fa0 : 0xe91916,
+        color: 0xe91916,
         timestamp: info.startedAt,
       }],
     }, mode === "ping", this.isQuiet(), {
-      title: `${palm}🔴 ${info.displayName || channel} est en live`,
+      title: `🔴 ${info.displayName || channel} est en live`,
       body: [info.game, info.title].filter(Boolean).join(" · ").slice(0, 300) || "Ouvrir la chaîne",
       channel,
       icon: avatar || undefined,

@@ -33,6 +33,8 @@ import androidx.glance.appwidget.lazy.items
 import androidx.glance.appwidget.provideContent
 import androidx.compose.runtime.remember
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.glance.unit.ColorProvider as GlanceColor
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.currentState
@@ -77,16 +79,16 @@ import java.io.File
 import java.net.URL
 import java.util.concurrent.TimeUnit
 
-// --- Données du widget : les chaînes du groupe miami ---
+// --- Données des widgets : l'état du panneau gardé en cache ---
 
 /** updatedAt : heure (ms) de l'état affiché ; stale : serveur injoignable, c'est le dernier état gardé en cache. */
-private data class MiamiData(
-    val channels: List<Channel>, val miamiMode: Boolean, val error: String?,
+private data class WidgetData(
+    val status: DeckStatus?, val error: String?,
     val updatedAt: Long? = null, val stale: Boolean = false,
 )
 
-// Le widget n'appelle jamais le serveur lui-même : depuis Android 15, une appli en arrière-plan n'a le
-// réseau que dans une tâche qui le demande (sinon « Unable to resolve host »). WidgetWorker télécharge
+// Les widgets n'appellent jamais le serveur eux-mêmes : depuis Android 15, une appli en arrière-plan n'a
+// le réseau que dans une tâche qui le demande (sinon « Unable to resolve host »). WidgetWorker télécharge
 // l'état et les avatars avec cette contrainte, le garde ici, puis redessine les widgets.
 private const val CACHE_PREF = "widgetStatus"
 private const val CACHE_TIME_PREF = "widgetStatusTime"
@@ -94,38 +96,39 @@ private const val FAILED_PREF = "widgetFetchFailed"
 private const val ERROR_PREF = "widgetFetchError"
 private const val REFRESHING_PREF = "widgetRefreshing"
 
-/** Verrou du grand widget : interrupteurs et palmier figés pour éviter les fausses manips. */
+/** Verrou du widget Lives : interrupteurs figés pour éviter les fausses manips. */
 private const val LOCK_PREF = "widgetLocked"
 private fun widgetLocked(context: Context) = deckPrefs(context).getBoolean(LOCK_PREF, false)
 private fun widgetRefreshing(context: Context) = deckPrefs(context).getBoolean(REFRESHING_PREF, false)
 
-private fun loadMiami(context: Context): MiamiData {
+private fun loadWidgetData(context: Context): WidgetData {
     val prefs = deckPrefs(context)
-    if (Api(prefs).token == null) return MiamiData(emptyList(), false, "Ouvre l'appli pour la jumeler")
+    if (Api(prefs).token == null) return WidgetData(null, "Ouvre l'appli pour la jumeler")
     val failed = prefs.getBoolean(FAILED_PREF, false)
     val cached = prefs.getString(CACHE_PREF, null)
-        ?: return MiamiData(emptyList(), false, if (failed) prefs.getString(ERROR_PREF, null) ?: "Serveur injoignable" else "Chargement…")
+        ?: return WidgetData(null, if (failed) prefs.getString(ERROR_PREF, null) ?: "Serveur injoignable" else "Chargement…")
     return try {
-        val status = parseStatus(JSONObject(cached))
-        val miami = status.channels.filter { it.miami }
-            .sortedWith(compareByDescending<Channel> { it.live != null }.thenByDescending { it.live?.viewers ?: -1 }.thenBy { it.name })
-        MiamiData(miami, status.miamiMode, if (miami.isEmpty()) "Aucune chaîne dans le groupe miami" else null,
-            prefs.getLong(CACHE_TIME_PREF, 0), failed)
+        WidgetData(parseStatus(JSONObject(cached)), null, prefs.getLong(CACHE_TIME_PREF, 0), failed)
     } catch (e: Exception) {
-        MiamiData(emptyList(), false, e.message ?: "Données illisibles")
+        WidgetData(null, e.message ?: "Données illisibles")
     }
 }
 
 private fun avatarFile(context: Context, name: String) = File(context.cacheDir, "avatars/$name.png")
 
-/** Télécharge l'état du panneau et les avatars du groupe miami (dans WidgetWorker, qui a le réseau). */
+/** Chaînes dont le widget Lives peut afficher l'avatar : favorites et chaînes en live (les plus vues d'abord). */
+private fun avatarChannels(status: DeckStatus) =
+    (status.channels.filter { it.favorite } + status.channels.filter { it.live != null }.sortedByDescending { it.live?.viewers ?: 0 })
+        .distinctBy { it.name }.take(80)
+
+/** Télécharge l'état du panneau et les avatars utiles aux widgets (dans WidgetWorker, qui a le réseau). */
 private suspend fun fetchWidgetData(context: Context): Boolean = withContext(Dispatchers.IO) {
     val prefs = deckPrefs(context)
     try {
         val json = Api(prefs).call("/status")
         prefs.edit().putString(CACHE_PREF, json.toString()).putLong(CACHE_TIME_PREF, System.currentTimeMillis())
             .putBoolean(FAILED_PREF, false).remove(ERROR_PREF).apply()
-        parseStatus(json).channels.filter { it.miami }.forEach { c ->
+        avatarChannels(parseStatus(json)).forEach { c ->
             // Avatars Twitch uniquement (CDN public), comme les notifications
             val url = c.avatar?.takeIf { it.startsWith("https://static-cdn.jtvnw.net/") } ?: return@forEach
             val file = avatarFile(context, c.name)
@@ -141,31 +144,27 @@ private suspend fun fetchWidgetData(context: Context): Boolean = withContext(Dis
     }
 }
 
-/** Avatar rond (gardé 1 jour en cache), avec anneau néon si la chaîne est en live, grisé sinon (version compacte). */
-private fun avatar(context: Context, c: Channel, sizePx: Int, grayWhenOffline: Boolean): Bitmap? {
+/** Avatar rond (gardé 1 jour en cache) : anneau rouge si la chaîne est en live, grisé sinon. */
+private fun avatar(context: Context, c: Channel, sizePx: Int): Bitmap? {
     val file = avatarFile(context, c.name)
     val raw = runCatching { BitmapFactory.decodeFile(file.path) }.getOrNull() ?: return null
 
     val live = c.live != null
     val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(out)
-    val ring = if (live) sizePx * 0.12f else 0f
+    val ring = if (live) sizePx * 0.09f else 0f
     val r = sizePx / 2f
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    if (live) {
-        paint.color = 0xFFFF4FA0.toInt(); canvas.drawCircle(r, r, r, paint)
-        paint.color = 0xFF26D6E6.toInt(); canvas.drawCircle(r, r, r - ring * .55f, paint)
-    }
-    val inner = r - ring
+    if (live) canvas.drawCircle(r, r, r, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE91916.toInt() })
+    val inner = r - ring * 1.6f
     val scaled = Bitmap.createScaledBitmap(raw, (inner * 2).toInt().coerceAtLeast(1), (inner * 2).toInt().coerceAtLeast(1), true)
-    val shader = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         shader = BitmapShader(scaled, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).also {
             it.setLocalMatrix(android.graphics.Matrix().apply { setTranslate(r - inner, r - inner) })
         }
-        if (!live && grayWhenOffline) colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) })
-        if (!live && grayWhenOffline) alpha = 140
+        if (!live) { colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) }); alpha = 150 }
     }
-    canvas.drawCircle(r, r, inner, shader)
+    if (live) canvas.drawCircle(r, r, r - ring, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() })
+    canvas.drawCircle(r, r, inner, paint)
     return out
 }
 
@@ -199,7 +198,7 @@ private val VersionKey = longPreferencesKey("version")
 private suspend fun renderWidgets(context: Context) {
     val version = System.currentTimeMillis()
     val manager = GlanceAppWidgetManager(context)
-    for (widget in listOf(MiamiWidget(), MiamiCompactWidget())) runCatching {
+    for (widget in listOf(LivesWidget(), SummaryWidget())) runCatching {
         manager.getGlanceIds(widget.javaClass).forEach { id ->
             updateAppWidgetState(context, id) { it[VersionKey] = version }
             widget.update(context, id)
@@ -207,59 +206,92 @@ private suspend fun renderWidgets(context: Context) {
     }
 }
 
-/** Rafraîchit les widgets (après une action, une alerte reçue, ⟳) : le ⟳ passe en rose le temps du téléchargement. */
+/** Rafraîchit les widgets (après une action, une alerte reçue, ⟳) : le ⟳ passe en violet le temps du téléchargement. */
 suspend fun refreshWidgets(context: Context) {
     deckPrefs(context).edit().putBoolean(REFRESHING_PREF, true).apply()
     renderWidgets(context)
     WidgetWorker.runNow(context)
 }
 
-private val Pink = Color(0xFFFF4FA0)
-private val LiveWidgetRed = Color(0xFFE91916)
-private val textColor = ColorProvider(day = Color(0xFF1D1420), night = Color(0xFFF4EFF7))
-private val mutedColor = ColorProvider(day = Color(0xFF6E5F75), night = Color(0xFFB9AEC4))
+private val Purple = Color(0xFF9146FF)
+private val textColor = ColorProvider(day = Color(0xFF18181B), night = Color(0xFFEFEFF1))
+private val mutedColor = ColorProvider(day = Color(0xFF53535F), night = Color(0xFFADADB8))
 private val okColor = ColorProvider(day = Color(0xFF15803D), night = Color(0xFF22C55E))
 private val amberColor = ColorProvider(day = Color(0xFFB45309), night = Color(0xFFF59E0B))
-private val pinkColor = ColorProvider(day = Color(0xFFC0216A), night = Pink)
-private val liveColor = ColorProvider(day = LiveWidgetRed, night = Color(0xFFFF5A55))
+private val accentColor = ColorProvider(day = Color(0xFF772CE8), night = Color(0xFFBF94FF))
+private val liveColor = ColorProvider(day = Color(0xFFE91916), night = Color(0xFFFF5A55))
+private val white = ColorProvider(day = Color.White, night = Color.White)
 
 private val NameKey = ActionParameters.Key<String>("channel")
 private val ChannelExtra = ActionParameters.Key<String>(EXTRA_CHANNEL)
+private val ViewExtra = ActionParameters.Key<String>(EXTRA_VIEW)
 
-// --- Grand widget (4 × 3) ---
+/** Ouvre l'appli sur une vue de la liste (« fav », « todo », « live »…). */
+private fun openView(view: String) = actionStartActivity<MainActivity>(actionParametersOf(ViewExtra to view))
+
+// --- Widget « Lives » (4 × 3) : favoris, à farmer ou tous les lives, au choix ---
+
+/** Vues du widget, dans l'ordre où l'appui sur le titre les fait défiler (mêmes clés que les vues de l'appli). */
+private val LIVES_VIEWS = listOf("fav", "todo", "live")
+private fun livesTitle(view: String) = when (view) {
+    "todo" -> "🎯 À farmer"
+    "live" -> "🔴 En live"
+    else -> "★ Favoris"
+}
+private fun livesEmpty(view: String) = when (view) {
+    "todo" -> "Rien à farmer en ce moment"
+    "live" -> "Aucune chaîne en live"
+    else -> "Aucune chaîne en favori : ajoute-en depuis l'appli"
+}
+
+/** Vue choisie pour CE widget (chaque widget posé garde la sienne). */
+private val LivesViewKey = stringPreferencesKey("view")
 
 private val NarrowSize = DpSize(180.dp, 110.dp)
 private val WideSize = DpSize(250.dp, 180.dp)
 
-class MiamiWidget : GlanceAppWidget() {
+class LivesWidget : GlanceAppWidget() {
     // Deux mises en page : étroite (avatar, nom, interrupteur) et complète
     override val sizeMode = SizeMode.Responsive(setOf(NarrowSize, WideSize))
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         provideContent {
             val version = currentState(VersionKey) ?: 0L
-            val data = remember(version) { loadMiami(context) }
-            val avatars = remember(version) { data.channels.associate { it.name to avatar(context, it, 96, grayWhenOffline = false) } }
+            val view = currentState(LivesViewKey)?.takeIf { it in LIVES_VIEWS } ?: "fav"
+            val data = remember(version) { loadWidgetData(context) }
+            val channels = remember(version, view) {
+                data.status?.let { visibleChannels(it, view, Sort.Status, "") }.orEmpty().take(40)
+            }
+            val avatars = remember(version, view) { channels.associate { it.name to avatar(context, it, 96) } }
             val locked = remember(version) { widgetLocked(context) }
             val refreshing = remember(version) { widgetRefreshing(context) }
-            MiamiContent(data, avatars, locked, refreshing)
+            LivesContent(view, data, channels, avatars, locked, refreshing)
         }
     }
 }
 
 @Composable
-private fun MiamiContent(data: MiamiData, avatars: Map<String, Bitmap?>, locked: Boolean, refreshing: Boolean) {
+private fun LivesContent(
+    view: String, data: WidgetData, channels: List<Channel>, avatars: Map<String, Bitmap?>, locked: Boolean, refreshing: Boolean,
+) {
     val narrow = LocalSize.current.width < WideSize.width
-    val live = data.channels.count { it.live != null }
-    val joined = data.channels.count { it.live != null && it.joined }
+    val live = channels.count { it.live != null }
+    val joined = channels.count { it.live != null && it.joined }
     Column(GlanceModifier.fillMaxSize().background(ImageProvider(R.drawable.widget_bg))) {
-        Box(GlanceModifier.fillMaxWidth().height(3.dp).background(ImageProvider(R.drawable.widget_neon))) {}
+        Box(GlanceModifier.fillMaxWidth().height(3.dp).background(ImageProvider(R.drawable.widget_accent))) {}
         Column(GlanceModifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp)) {
             Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(GlanceModifier.defaultWeight().clickable(actionStartActivity<MainActivity>())) {
-                    Text(if (narrow) "Miami" else "🌴 Miami", style = TextStyle(color = pinkColor, fontSize = 16.sp, fontWeight = FontWeight.Bold))
+                Column(GlanceModifier.defaultWeight()) {
+                    // Titre : passe à la vue suivante ; ligne du dessous : ouvre l'appli sur cette vue
+                    Text("${livesTitle(view)} ▾", maxLines = 1,
+                        modifier = GlanceModifier.clickable(actionRunCallback<CycleViewAction>(actionParametersOf(ViewParam to view))),
+                        style = TextStyle(color = accentColor, fontSize = 16.sp, fontWeight = FontWeight.Bold))
                     Text(
-                        data.error ?: "$live en live · $joined chat${if (joined > 1) "s" else ""} connecté${if (joined > 1) "s" else ""}",
+                        data.error ?: when (view) {
+                            "fav" -> "$live en live sur ${channels.size}"
+                            else -> "$live en live"
+                        } + " · $joined chat${if (joined > 1) "s" else ""}",
+                        maxLines = 1, modifier = GlanceModifier.clickable(openView(view)),
                         style = TextStyle(color = mutedColor, fontSize = 11.sp),
                     )
                 }
@@ -267,7 +299,7 @@ private fun MiamiContent(data: MiamiData, avatars: Map<String, Bitmap?>, locked:
                 // sans ajouter de ligne à l'en-tête : la liste déborderait et une barre de défilement apparaîtrait
                 Column(GlanceModifier.padding(horizontal = if (narrow) 3.dp else 6.dp).clickable(actionRunCallback<RefreshAction>()),
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("⟳", style = TextStyle(color = if (refreshing) pinkColor else textColor, fontSize = 18.sp))
+                    Text("⟳", style = TextStyle(color = if (refreshing) accentColor else textColor, fontSize = 18.sp))
                     data.updatedAt?.let {
                         Text(if (data.stale) "⚠ ${clockLabel(it)}" else clockLabel(it), maxLines = 1,
                             style = TextStyle(color = if (data.stale) amberColor else mutedColor, fontSize = 9.sp))
@@ -275,22 +307,21 @@ private fun MiamiContent(data: MiamiData, avatars: Map<String, Bitmap?>, locked:
                 }
                 Text(if (locked) "🔒" else "🔓", modifier = GlanceModifier.padding(if (narrow) 4.dp else 8.dp)
                     .clickable(actionRunCallback<ToggleLockAction>()),
-                    style = TextStyle(color = if (locked) pinkColor else mutedColor, fontSize = 16.sp))
-                val palm = GlanceModifier.padding(if (narrow) 4.dp else 8.dp)
-                Text("🌴", modifier = if (locked) palm
-                    else palm.clickable(actionRunCallback<ToggleMiamiAction>(actionParametersOf(MiamiOnKey to !data.miamiMode))),
-                    style = TextStyle(fontSize = 18.sp, color = if (data.miamiMode) pinkColor else mutedColor))
+                    style = TextStyle(color = if (locked) accentColor else mutedColor, fontSize = 16.sp))
             }
             Spacer(GlanceModifier.height(4.dp))
-            LazyColumn(GlanceModifier.fillMaxSize()) {
-                items(data.channels, itemId = { it.name.hashCode().toLong() }) { c -> ChannelLine(c, avatars[c.name], locked, narrow) }
+            if (data.status != null && channels.isEmpty()) {
+                Text(livesEmpty(view), modifier = GlanceModifier.padding(vertical = 12.dp),
+                    style = TextStyle(color = mutedColor, fontSize = 13.sp))
+            } else LazyColumn(GlanceModifier.fillMaxSize()) {
+                items(channels, itemId = { it.name.hashCode().toLong() }) { c -> ChannelLine(c, avatars[c.name], locked, narrow, view) }
             }
         }
     }
 }
 
 @Composable
-private fun ChannelLine(c: Channel, avatar: Bitmap?, locked: Boolean, narrow: Boolean) {
+private fun ChannelLine(c: Channel, avatar: Bitmap?, locked: Boolean, narrow: Boolean, view: String) {
     Row(
         GlanceModifier.fillMaxWidth().padding(vertical = if (narrow) 3.dp else 5.dp)
             .clickable(actionStartActivity<MainActivity>(actionParametersOf(ChannelExtra to c.name))),
@@ -300,7 +331,7 @@ private fun ChannelLine(c: Channel, avatar: Bitmap?, locked: Boolean, narrow: Bo
         if (avatar != null) Image(ImageProvider(avatar), contentDescription = null, modifier = GlanceModifier.size(avatarSize))
         else Box(GlanceModifier.size(avatarSize)) {}
         Spacer(GlanceModifier.width(if (narrow) 8.dp else 10.dp))
-        // Étroit : juste le nom (l'anneau néon de l'avatar montre le live)
+        // Étroit : juste le nom (l'anneau rouge de l'avatar montre le live)
         if (narrow) Text(c.displayName, maxLines = 1, modifier = GlanceModifier.defaultWeight(),
             style = TextStyle(color = textColor, fontSize = 13.sp, fontWeight = FontWeight.Bold))
         else Column(GlanceModifier.defaultWeight()) {
@@ -309,7 +340,7 @@ private fun ChannelLine(c: Channel, avatar: Bitmap?, locked: Boolean, narrow: Bo
                 c.live?.let {
                     Spacer(GlanceModifier.width(6.dp))
                     Text(" LIVE ", modifier = GlanceModifier.background(ImageProvider(R.drawable.widget_live)),
-                        style = TextStyle(color = ColorProvider(day = Color.White, night = Color.White), fontSize = 9.sp, fontWeight = FontWeight.Bold))
+                        style = TextStyle(color = white, fontSize = 9.sp, fontWeight = FontWeight.Bold))
                     Spacer(GlanceModifier.width(5.dp))
                     // Heures et non durées : le widget n'est redessiné qu'aux mises à jour, une durée serait vite fausse
                     Text(formatViewers(it.viewers) + (isoClock(it.startedAt)?.let { t -> " · depuis $t" } ?: ""), maxLines = 1,
@@ -326,11 +357,17 @@ private fun ChannelLine(c: Channel, avatar: Bitmap?, locked: Boolean, narrow: Bo
                     Text("hors ligne${isoClock(c.lastLive)?.let { " · $it" } ?: ""} · ", maxLines = 1, style = TextStyle(color = mutedColor, fontSize = 11.sp))
                 }
                 Text(chat, maxLines = 1, style = TextStyle(color = chatColor, fontSize = 11.sp))
+                // À farmer : cartes qui manquent encore
+                if (view == "todo") {
+                    val missing = listOfNotNull("É".takeIf { "epic" !in c.cards }, "L".takeIf { "legendary" !in c.cards })
+                    if (missing.isNotEmpty()) Text("  🃏 ${missing.joinToString(" ")}", maxLines = 1,
+                        style = TextStyle(color = accentColor, fontSize = 11.sp, fontWeight = FontWeight.Bold))
+                }
                 if (c.boostersToday > 0) {
                     Text("  🎁 ${c.boostersToday}", maxLines = 1, style = TextStyle(color = okColor, fontSize = 11.sp, fontWeight = FontWeight.Bold))
                 }
                 dropWaitUntil(c)?.let {
-                    Text("  ⏱ jusqu'à ${clockLabel(it)}", maxLines = 1, style = TextStyle(color = amberColor, fontSize = 11.sp, fontWeight = FontWeight.Bold))
+                    Text("  ⏱ ${clockLabel(it)}", maxLines = 1, style = TextStyle(color = amberColor, fontSize = 11.sp, fontWeight = FontWeight.Bold))
                 }
             }
         }
@@ -341,46 +378,73 @@ private fun ChannelLine(c: Channel, avatar: Bitmap?, locked: Boolean, narrow: Bo
             checked = c.enabled,
             onCheckedChange = actionRunCallback<ToggleChatAction>(actionParametersOf(NameKey to c.name)),
             colors = SwitchDefaults.colors(
-                checkedThumbColor = ColorProvider(day = Color.White, night = Color.White),
-                uncheckedThumbColor = ColorProvider(day = Color.White, night = Color(0xFFCCC4D6)),
-                checkedTrackColor = ColorProvider(day = Color(0xFFE0287A), night = Pink),
+                checkedThumbColor = white,
+                uncheckedThumbColor = ColorProvider(day = Color.White, night = Color(0xFFCCCCD4)),
+                checkedTrackColor = ColorProvider(day = Purple, night = Purple),
                 uncheckedTrackColor = ColorProvider(day = Color(0x33000000), night = Color(0x33FFFFFF)),
             ),
         )
     }
 }
 
-class MiamiWidgetReceiver : GlanceAppWidgetReceiver() {
-    override val glanceAppWidget: GlanceAppWidget = MiamiWidget()
+class LivesWidgetReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = LivesWidget()
 }
 
-// --- Version compacte (4 × 1) ---
+// --- Widget « Résumé » (4 × 1) : l'essentiel en chiffres, chaque case ouvre la vue correspondante ---
 
-class MiamiCompactWidget : GlanceAppWidget() {
+private data class Tile(val value: String, val label: String, val color: GlanceColor, val view: String?)
+
+private fun summaryTiles(s: DeckStatus): List<Tile> {
+    val favLive = s.channels.count { it.favorite && it.live != null }
+    val todo = s.channels.count { it.todo }
+    val boosters = s.channels.sumOf { it.boostersToday }
+    val unseen = s.inbox.count { !it.seen }
+    val irc = when {
+        s.ircPaused -> Tile("⏸", "IRC en pause", amberColor, null)
+        !s.ircConnected -> Tile("✗", "IRC coupé", liveColor, null)
+        else -> Tile("${s.joinedCount}/${s.maxConcurrent}", "chats", okColor, "live")
+    }
+    return listOf(
+        Tile("$favLive", "favoris live", if (favLive > 0) liveColor else mutedColor, "watch"),
+        Tile("$todo", "à farmer", if (todo > 0) accentColor else mutedColor, "todo"),
+        irc,
+        Tile("$boosters", "🎁 auj.", if (boosters > 0) okColor else mutedColor, null),
+        Tile("$unseen", "🔔 alertes", if (unseen > 0) accentColor else mutedColor, null),
+    )
+}
+
+class SummaryWidget : GlanceAppWidget() {
+    override val sizeMode = SizeMode.Responsive(setOf(DpSize(150.dp, 40.dp), DpSize(250.dp, 40.dp), DpSize(320.dp, 40.dp)))
+
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         provideContent {
             val version = currentState(VersionKey) ?: 0L
-            val data = remember(version) { loadMiami(context) }
-            val avatars = remember(version) { data.channels.take(6).map { it to avatar(context, it, 84, grayWhenOffline = true) } }
-            val live = data.channels.count { it.live != null }
+            val data = remember(version) { loadWidgetData(context) }
+            val width = LocalSize.current.width
+            // Les cases les moins utiles disparaissent quand le widget est étroit
+            val tiles = data.status?.let(::summaryTiles)?.take(if (width < 250.dp) 3 else if (width < 320.dp) 4 else 5)
             Row(
-                GlanceModifier.fillMaxSize().background(ImageProvider(R.drawable.widget_bg)).padding(horizontal = 12.dp)
+                GlanceModifier.fillMaxSize().background(ImageProvider(R.drawable.widget_bg)).padding(horizontal = 8.dp)
                     .clickable(actionStartActivity<MainActivity>()),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Miami", style = TextStyle(color = pinkColor, fontSize = 14.sp, fontWeight = FontWeight.Bold))
-                Spacer(GlanceModifier.width(10.dp))
-                Row(GlanceModifier.defaultWeight(), verticalAlignment = Alignment.CenterVertically) {
-                    avatars.forEach { (c, bmp) ->
-                        if (bmp != null) Image(ImageProvider(bmp), contentDescription = c.name, modifier = GlanceModifier.size(30.dp)
-                            .clickable(actionStartActivity<MainActivity>(actionParametersOf(ChannelExtra to c.name))))
-                        Spacer(GlanceModifier.width(5.dp))
+                if (tiles == null) Text(data.error ?: "Chargement…", maxLines = 1, modifier = GlanceModifier.defaultWeight().padding(horizontal = 4.dp),
+                    style = TextStyle(color = mutedColor, fontSize = 12.sp))
+                else tiles.forEach { t ->
+                    Column(
+                        GlanceModifier.defaultWeight().padding(vertical = 4.dp)
+                            .clickable(t.view?.let(::openView) ?: actionStartActivity<MainActivity>()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(t.value, maxLines = 1, style = TextStyle(color = t.color, fontSize = 17.sp, fontWeight = FontWeight.Bold))
+                        Text(t.label, maxLines = 1, style = TextStyle(color = mutedColor, fontSize = 10.sp))
                     }
                 }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(data.error?.let { "!" } ?: "$live / ${data.channels.size} en live",
-                        style = TextStyle(color = mutedColor, fontSize = 11.sp))
-                    data.updatedAt?.let {
+                data.updatedAt?.let {
+                    Column(GlanceModifier.padding(start = 4.dp).clickable(actionRunCallback<RefreshAction>()),
+                        horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("⟳", style = TextStyle(color = textColor, fontSize = 14.sp))
                         Text(if (data.stale) "⚠ ${clockLabel(it)}" else clockLabel(it), maxLines = 1,
                             style = TextStyle(color = if (data.stale) amberColor else mutedColor, fontSize = 9.sp))
                     }
@@ -390,13 +454,23 @@ class MiamiCompactWidget : GlanceAppWidget() {
     }
 }
 
-class MiamiCompactReceiver : GlanceAppWidgetReceiver() {
-    override val glanceAppWidget: GlanceAppWidget = MiamiCompactWidget()
+class SummaryWidgetReceiver : GlanceAppWidgetReceiver() {
+    override val glanceAppWidget: GlanceAppWidget = SummaryWidget()
 }
 
 // --- Actions des widgets ---
 
-private val MiamiOnKey = ActionParameters.Key<Boolean>("miami")
+private val ViewParam = ActionParameters.Key<String>("view")
+
+/** Appui sur le titre du widget Lives : vue suivante (favoris → à farmer → en live). */
+class CycleViewAction : ActionCallback {
+    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        val current = parameters[ViewParam] ?: "fav"
+        val next = LIVES_VIEWS[(LIVES_VIEWS.indexOf(current) + 1) % LIVES_VIEWS.size]
+        updateAppWidgetState(context, glanceId) { it[LivesViewKey] = next; it[VersionKey] = System.currentTimeMillis() }
+        LivesWidget().update(context, glanceId)
+    }
+}
 
 class ToggleLockAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
@@ -424,16 +498,6 @@ class ToggleChatAction : ActionCallback {
     }
 }
 
-class ToggleMiamiAction : ActionCallback {
-    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        val on = parameters[MiamiOnKey] ?: return
-        if (widgetLocked(context)) return renderWidgets(context)
-        WidgetWorker.command(context, "/settings", JSONObject().put("miamiMode", on)) { status ->
-            (status.optJSONObject("settings") ?: JSONObject().also { status.put("settings", it) }).put("miamiMode", on)
-        }
-    }
-}
-
 private const val RELOCK_WORK = "widgets-relock"
 private const val RELOCK_MINUTES = 2L
 
@@ -453,7 +517,7 @@ class RefreshAction : ActionCallback {
 /**
  * Téléchargement des données des widgets, toujours dans une tâche qui demande le réseau (seul moyen d'y
  * avoir accès en arrière-plan) : toutes les 15 min, à la demande (⟳, alerte reçue) et pour les actions
- * des widgets (interrupteur d'un chat, palmier), qui passent par ici pour la même raison.
+ * des widgets (interrupteur d'un chat), qui passent par ici pour la même raison.
  */
 class WidgetWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {

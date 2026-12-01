@@ -10,4 +10,4 @@
     android:widgetCategory="home_screen"
     android:updatePeriodMillis="0"
     android:initialLayout="@layout/glance_default_loading_layout"
-    android:description="@string/widget_miami_desc" />
+    android:description="@string/widget_lives_desc" />

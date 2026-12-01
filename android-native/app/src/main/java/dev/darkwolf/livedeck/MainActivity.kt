@@ -71,8 +71,7 @@ import java.time.Instant
 import java.util.Locale
 
 val TwitchPurple = Color(0xFF9146FF)
-val MiamiPink = Color(0xFFFF4FA0)
-val MiamiCyan = Color(0xFF26D6E6)
+val Cyan = Color(0xFF26D6E6)
 val LiveRed = Color(0xFFE91916)
 
 class MainActivity : FragmentActivity() {
@@ -138,15 +137,15 @@ class MainActivity : FragmentActivity() {
 }
 
 @Composable
-fun DeckTheme(miami: Boolean, dynamic: Boolean = false, content: @Composable () -> Unit) {
-    val accent = if (miami) MiamiPink else TwitchPurple
+fun DeckTheme(dynamic: Boolean = false, content: @Composable () -> Unit) {
+    val accent = TwitchPurple
     val dark = isSystemInDarkTheme()
     val context = LocalContext.current
-    val scheme = if (dynamic && !miami && Build.VERSION.SDK_INT >= 31) {
-        // Couleurs tirées du fond d'écran (Material You), seulement hors mode Miami
+    val scheme = if (dynamic && Build.VERSION.SDK_INT >= 31) {
+        // Couleurs tirées du fond d'écran (Material You)
         if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
     } else if (dark) {
-        darkColorScheme(primary = accent, secondary = MiamiCyan, background = Color(0xFF0E0E10), surface = Color(0xFF18181B),
+        darkColorScheme(primary = accent, secondary = Cyan, background = Color(0xFF0E0E10), surface = Color(0xFF18181B),
             surfaceContainer = Color(0xFF1F1F23), onPrimary = Color.White)
     } else {
         lightColorScheme(primary = accent, secondary = Color(0xFF0F8B97), onPrimary = Color.White)
@@ -156,7 +155,7 @@ fun DeckTheme(miami: Boolean, dynamic: Boolean = false, content: @Composable () 
 
 @Composable
 fun DeckApp(vm: DeckViewModel) {
-    DeckTheme(miami = vm.status?.miamiMode == true, dynamic = vm.dynamicColors) {
+    DeckTheme(dynamic = vm.dynamicColors) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             when {
                 !vm.paired -> PairScreen(vm)
@@ -241,7 +240,7 @@ fun viewLabel(view: String) = when (view) {
     "no-legendary" -> "Sans légendaire"
     "done" -> "Finies"
     "all" -> "Toutes"
-    else -> view.removePrefix("group:").let { if (it.equals("miami", ignoreCase = true)) "🌴 Miami" else it }
+    else -> view.removePrefix("group:")
 }
 val baseViews = listOf("watch", "live", "fav", "no-card", "no-epic", "no-legendary", "done", "all")
 
@@ -262,7 +261,6 @@ fun HomeScreen(vm: DeckViewModel) {
     }
     val context = LocalContext.current
     val status = vm.status
-    val miami = status?.miamiMode == true
     var view by rememberSaveable { mutableStateOf("watch") }
     var sort by rememberSaveable { mutableStateOf(Sort.Status) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -276,13 +274,9 @@ fun HomeScreen(vm: DeckViewModel) {
     LaunchedEffect(vm.pendingChannel) {
         vm.pendingChannel?.let { selected = it; vm.pendingChannel = null }
     }
-    // Appui sur la notif Miami en direct : vue du groupe miami
-    LaunchedEffect(vm.pendingView, status?.groups) {
-        if (vm.pendingView == "miami") {
-            status?.groups?.find { it.equals("miami", ignoreCase = true) }?.let {
-                view = "group:$it"; selected = null; showSettings = false; vm.pendingView = null
-            }
-        }
+    // Appui sur un widget : vue demandée (« fav », « todo », « live »…)
+    LaunchedEffect(vm.pendingView) {
+        vm.pendingView?.let { view = it; selected = null; showSettings = false; vm.pendingView = null }
     }
     val open = status?.channels?.find { it.name == selected }
     // Fiche gardée pendant l'animation de sortie
@@ -306,19 +300,15 @@ fun HomeScreen(vm: DeckViewModel) {
     if (target == "settings") NotificationsScreen(vm, onBack = { showSettings = false })
     else if (target == "channel") lastOpen?.let { ChannelScreen(it, vm, onBack = { selected = null }) }
     else Box(Modifier.fillMaxSize()) {
-        if (miami) MiamiBackdrop()
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
                 Column {
-                    if (miami) Box(Modifier.statusBarsPadding()) { NeonLine() }
                     TopAppBar(
                         colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-                        windowInsets = if (miami) WindowInsets(0) else TopAppBarDefaults.windowInsets,
                         title = {
                             Column {
-                                Text("Twitch Deck", fontWeight = FontWeight.Bold,
-                                    style = if (miami) LocalTextStyle.current.copy(brush = NeonTitleBrush) else LocalTextStyle.current)
+                                Text("Twitch Deck", fontWeight = FontWeight.Bold)
                                 status?.let {
                                     Text(
                                         when {
@@ -338,11 +328,6 @@ fun HomeScreen(vm: DeckViewModel) {
                             BadgedBox(badge = { if (unseen > 0) Badge { Text(if (unseen > 9) "9+" else "$unseen") } }) {
                                 IconButton(onClick = { showInbox = true; vm.markInboxSeen() }) { Text("🔔", fontSize = 18.sp) }
                             }
-                            IconButton(
-                                onClick = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); vm.setMiami(!miami) },
-                                enabled = status != null && !vm.busy,
-                                modifier = if (miami) Modifier.border(2.dp, MiamiPink, CircleShape) else Modifier,
-                            ) { Text("🌴", fontSize = 18.sp, color = if (miami) Color.Unspecified else Color.Gray.copy(alpha = .5f)) }
                             IconButton(onClick = { openPanel(context) }) { Text("🌐", fontSize = 18.sp) }
                             IconButton(onClick = { showSettings = true }) { Text("⚙", fontSize = 18.sp) }
                         },
@@ -364,13 +349,10 @@ fun HomeScreen(vm: DeckViewModel) {
                         contentPadding = PaddingValues(start = 12.dp, end = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        // Mode Miami : le groupe miami en premier ; « À farmer » tout à la fin, après les groupes
-                        val miamiGroup = status?.groups.orEmpty().find { it.equals("miami", ignoreCase = true) }
-                            ?.takeIf { status?.miamiMode == true }
-                        val views = listOfNotNull(miamiGroup?.let { "group:$it" }) + baseViews +
-                            status?.groups.orEmpty().filter { it != miamiGroup }.map { "group:$it" } + "todo"
+                        // « À farmer » tout à la fin, après les groupes
+                        val views = baseViews + status?.groups.orEmpty().map { "group:$it" } + "todo"
                         items(views) { v ->
-                            val count = status?.let { st -> st.channels.count { inView(it, v, st.miamiMode) } }
+                            val count = status?.let { st -> st.channels.count { inView(it, v) } }
                             FilterChip(selected = view == v, onClick = { view = v },
                                 label = { Text(if (count != null) "${viewLabel(v)} $count" else viewLabel(v)) })
                         }
@@ -445,7 +427,7 @@ fun HomeScreen(vm: DeckViewModel) {
                                 )
                             }
                             items(shown, key = { it.name }) { c ->
-                                Box(Modifier.animateItem()) { ChannelRow(c, status.miamiMode, vm, vm.drops[c.name]) { selected = c.name } }
+                                Box(Modifier.animateItem()) { ChannelRow(c, vm, vm.drops[c.name]) { selected = c.name } }
                             }
                         }
                     }
@@ -467,9 +449,8 @@ fun openPanel(context: android.content.Context) {
     context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
-fun inView(c: Channel, view: String, miamiMode: Boolean): Boolean = when (view) {
-    // Mode Miami : chaînes miami et sans carte en live ; sinon les favoris en live
-    "watch" -> c.live != null && if (miamiMode) c.miami || c.noCard else c.favorite
+fun inView(c: Channel, view: String): Boolean = when (view) {
+    "watch" -> c.live != null && c.favorite
     "todo" -> c.todo
     "live" -> c.live != null
     "fav" -> c.favorite
@@ -490,7 +471,7 @@ private fun statusRank(c: Channel) = when {
 fun visibleChannels(status: DeckStatus, view: String, sort: Sort, query: String, drops: Map<String, DropStat> = emptyMap()): List<Channel> {
     val words = query.lowercase().split(Regex("[\\s,;]+")).filter { it.isNotBlank() }
     val list = status.channels.filter { c ->
-        inView(c, view, status.miamiMode) && (words.isEmpty() || words.any { c.name.contains(it) })
+        inView(c, view) && (words.isEmpty() || words.any { c.name.contains(it) })
     }
     val base: Comparator<Channel> = when {
         // « À farmer » : le moins de cartes d'abord, puis les plus généreuses en drops, puis les plus gros lives
@@ -503,17 +484,12 @@ fun visibleChannels(status: DeckStatus, view: String, sort: Sort, query: String,
             .thenBy { statusRank(it) }
             .thenByDescending { it.live?.viewers ?: -1 }
     }
-    // Mode Miami : les chaînes miami en live passent en tête, quel que soit le tri
-    val miamiFirst = compareByDescending<Channel> { status.miamiMode && it.miami && it.live != null }
-    return list.sortedWith(miamiFirst.then(base).thenBy { it.name })
+    return list.sortedWith(base.thenBy { it.name })
 }
 
 @Composable
-fun Avatar(c: Channel, miamiMode: Boolean, size: Int = 44) {
-    val neon = miamiMode && c.miami && c.live != null
+fun Avatar(c: Channel, size: Int = 44) {
     val ring = when {
-        neon -> Modifier.shadow(10.dp, CircleShape, ambientColor = MiamiPink, spotColor = MiamiPink)
-            .border(3.dp, MiamiPink, CircleShape).padding(3.dp).border(2.dp, MiamiCyan, CircleShape).padding(2.dp)
         c.live != null -> Modifier.border(2.dp, LiveRed, CircleShape).padding(3.dp)
         else -> Modifier.padding(3.dp)
     }
@@ -535,17 +511,14 @@ fun Tag(text: String, color: Color) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ChannelRow(c: Channel, miamiMode: Boolean, vm: DeckViewModel, drop: DropStat?, onClick: () -> Unit) {
-    val rowBg = if (c.miami) Modifier.background(
-        Brush.horizontalGradient(listOf(MiamiPink.copy(alpha = .14f), Color(0xFFFFA64D).copy(alpha = .10f), MiamiCyan.copy(alpha = .08f))),
-    ) else Modifier
+fun ChannelRow(c: Channel, vm: DeckViewModel, drop: DropStat?, onClick: () -> Unit) {
     Row(
-        rowBg.fillMaxWidth().clickable(onClick = onClick).padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
             .alpha(if (c.watched) .55f else 1f),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Avatar(c, miamiMode)
+        Avatar(c)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(c.displayName + if (c.favorite) " ★" else "", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -580,8 +553,7 @@ fun ChannelRow(c: Channel, miamiMode: Boolean, vm: DeckViewModel, drop: DropStat
                     "ban" -> Tag("⛔ banni", MaterialTheme.colorScheme.error)
                     "timeout" -> Tag("⏱ timeout", Color(0xFFF59E0B))
                 }
-                if (c.miami) Tag("miami", MiamiPink)
-                if (c.noCard) Tag("sans carte", MiamiCyan)
+                if (c.noCard) Tag("sans carte", Cyan)
             }
         }
         // Cartes : pastilles É / L cliquables, comme sur le site

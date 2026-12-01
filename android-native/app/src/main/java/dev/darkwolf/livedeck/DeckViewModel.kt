@@ -78,11 +78,11 @@ class DeckViewModel(app: Application) : AndroidViewModel(app) {
     private var dropsAt = 0L
     /** Chaîne à ouvrir (appui sur une notification). */
     var pendingChannel by mutableStateOf<String?>(null)
-    /** Vue à afficher (« miami » : appui sur la notif Miami en direct). */
+    /** Vue de la liste à afficher (appui sur un widget). */
     var pendingView by mutableStateOf<String?>(null)
 
     /** Envoie l'identifiant Firebase de ce téléphone au serveur (notifications de l'appli). */
-    fun registerFcm(token: String) = viewModelScope.launch { MiamiLive.register(getApplication(), token) }
+    fun registerFcm(token: String) = viewModelScope.launch { registerFcmToken(getApplication(), token) }
 
     fun refresh(showSpinner: Boolean = false) = viewModelScope.launch {
         if (showSpinner) refreshing = true
@@ -143,7 +143,6 @@ class DeckViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun one(name: String) = JSONObject().put("channels", JSONArray().put(name))
 
-    fun setMiami(on: Boolean) = action("/settings", JSONObject().put("miamiMode", on))
     fun setJoined(c: Channel, join: Boolean) = action(if (join) "/channels/join" else "/channels/part", one(c.name))
     fun setFavorite(c: Channel, favorite: Boolean) = action("/channels/favorite", one(c.name).put("favorite", favorite))
     fun setCard(c: Channel, rarity: String, owned: Boolean) = action("/channels/card", one(c.name).put("rarity", rarity).put("owned", owned))

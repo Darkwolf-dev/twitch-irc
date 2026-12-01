@@ -199,7 +199,7 @@ const irc = new TwitchIrc({
   onSanction: (sanction) => recordSanction(sanction),
   onMessage: (message) => {
     stats.countMessage(message.channel);
-    if (drops.handle(message)) pushMiamiLive(true); // drop repéré : la notif « en direct » le montre tout de suite
+    drops.handle(message);
     notifier.handle(message);
   },
   log,
@@ -211,19 +211,14 @@ const live = new LiveMonitor({
   onChange: () => {
     dormant.markLive([...live.live.keys()]);
     syncDesired();
-    pushMiamiLive();
   },
   onWentLive: (channel, info) => {
     if (isWatched(channel)) return; // marquée « fini » pour aujourd'hui : pas d'alerte
     // Une seule alerte même si la chaîne est favorite et sans carte : le mode le plus fort l'emporte
     const noCard = !cardsOf(channel).length;
-    // Mode Miami : seules les chaînes sans carte et celles du groupe « miami » sont notifiées, avec @
-    const miami = settings.miamiMode && isMiamiChannel(channel);
-    const modes = settings.miamiMode
-      ? [(noCard || miami) && "ping"]
-      : [favorites.has(channel) && settings.discordLiveAlerts, noCard && settings.discordNoCardAlerts];
+    const modes = [favorites.has(channel) && settings.discordLiveAlerts, noCard && settings.discordNoCardAlerts];
     const mode = ["ping", "on"].find((m) => modes.includes(m));
-    if (mode) notifier.liveAlert(channel, info, mode, { noCard, miami, avatar: avatars.url(channel)?.replace("70x70", "300x300") });
+    if (mode) notifier.liveAlert(channel, info, mode, { noCard, avatar: avatars.url(channel)?.replace("70x70", "300x300") });
   },
   onAuthFailure: () => tokens.invalidate(),
   log,
@@ -325,8 +320,6 @@ const settings = {
   dormantSnoozeUntil: null, // suggestion masquée jusqu'à cette date
   // Heures calmes : notifications Discord en @silent (mention gardée, sans son ni push), sauf sécurité
   quietHours: { enabled: false, start: "01:00", end: "09:00", timeZone: "Europe/Paris" },
-  // Mode Miami : @ Discord seulement pour les lives des chaînes sans carte ou du groupe « miami »
-  miamiMode: false,
   // Destination de chaque type d'alerte : "discord" | "push" | "both"
   //   live : débuts de live · chat : mentions et personnes surveillées · account : timeouts, bans, sécurité
   pushRoutes: { ...DEFAULT_PUSH_ROUTES },
@@ -344,7 +337,7 @@ if (!isDiscordUserId(settings.discordUserId)) settings.discordUserId = "";
 if (!["off", "on", "ping"].includes(settings.discordLiveAlerts)) settings.discordLiveAlerts = "on";
 if (!["off", "on", "ping"].includes(settings.discordNoCardAlerts)) settings.discordNoCardAlerts = "ping";
 if (typeof settings.allowSecretLogin !== "boolean") settings.allowSecretLogin = true;
-settings.miamiMode = settings.miamiMode === true;
+delete settings.miamiMode; // ancien mode Miami, retiré
 settings.pushRoutes = validPushRoutes(settings.pushRoutes) ?? { ...DEFAULT_PUSH_ROUTES };
 settings.ircPaused = settings.ircPaused === true;
 settings.dormantDays = Math.min(365, Math.max(7, Number(settings.dormantDays) || 30));
@@ -374,8 +367,6 @@ function inTimeWindow({ start, end, timeZone }, at = new Date()) {
   return start < end ? now >= start && now < end : now >= start || now < end;
 }
 
-const isMiamiChannel = (name) => groupsOf(name).some((g) => g.toLowerCase() === "miami");
-
 function quietNow() {
   return settings.quietHours.enabled && inTimeWindow(settings.quietHours);
 }
@@ -402,7 +393,6 @@ function publicSettings() {
     allowSecretLogin: settings.allowSecretLogin,
     quietHours: settings.quietHours,
     quietNow: quietNow(),
-    miamiMode: settings.miamiMode,
     pushRoutes: settings.pushRoutes,
     pushKey: push.publicKey,
     pushDevices: push.list(),
@@ -428,9 +418,9 @@ const appDevices = new AppDevices({ dataDir: DATA_DIR, log });
 const fcm = new FcmSender({ keyFile: path.join(DATA_DIR, "firebase-service-account.json"), log });
 // Notifications de l'appli native : vers chaque téléphone jumelé qui a donné son identifiant Firebase
 const nativePush = {
-  count: (opts) => (fcm.enabled ? appDevices.fcmTokens(opts).length : 0),
-  async send(data, opts) {
-    const results = await Promise.all(appDevices.fcmTokens(opts).map(async (t) => [t, await fcm.send(t, data)]));
+  count: () => (fcm.enabled ? appDevices.fcmTokens().length : 0),
+  async send(data) {
+    const results = await Promise.all(appDevices.fcmTokens().map(async (t) => [t, await fcm.send(t, data)]));
     for (const [t, r] of results) if (r === "gone") appDevices.clearFcmToken(t);
     return results.filter(([, r]) => r === "ok").length;
   },
@@ -1091,7 +1081,7 @@ app.get("/settings", (req, res) => {
 });
 
 app.post("/settings", (req, res) => {
-  const { maxConcurrent, priorityGroup, discordWebhook, discordUserId, mentionKeywords, watchedUsers, discordLiveAlerts, discordNoCardAlerts, schedule, allowSecretLogin, quietHours, miamiMode, pushRoutes } = req.body ?? {};
+  const { maxConcurrent, priorityGroup, discordWebhook, discordUserId, mentionKeywords, watchedUsers, discordLiveAlerts, discordNoCardAlerts, schedule, allowSecretLogin, quietHours, pushRoutes } = req.body ?? {};
   const newPriority = priorityGroup === undefined ? undefined : priorityGroup === "" ? "" : normalizeGroup(priorityGroup);
   if (newPriority === null) return res.status(400).json({ error: "Nom de groupe prioritaire invalide" });
   const newQuiet = quietHours === undefined ? undefined : validSchedule(quietHours);
@@ -1111,9 +1101,6 @@ app.post("/settings", (req, res) => {
   }
   const newPushRoutes = pushRoutes === undefined ? undefined : validPushRoutes(pushRoutes);
   if (newPushRoutes === null) return res.status(400).json({ error: `"pushRoutes" : chaque valeur doit être discord, push ou both` });
-  if (miamiMode !== undefined && typeof miamiMode !== "boolean") {
-    return res.status(400).json({ error: `"miamiMode" doit valoir true ou false` });
-  }
   const newSchedule = schedule === undefined ? undefined : validSchedule(schedule);
   if (newSchedule === null) {
     return res.status(400).json({ error: "Plage horaire invalide (heures HH:MM différentes, fuseau valide)" });
@@ -1168,11 +1155,6 @@ app.post("/settings", (req, res) => {
   if (discordLiveAlerts !== undefined) settings.discordLiveAlerts = discordLiveAlerts;
   if (discordNoCardAlerts !== undefined) settings.discordNoCardAlerts = discordNoCardAlerts;
   if (newPushRoutes) settings.pushRoutes = newPushRoutes;
-  if (miamiMode !== undefined && miamiMode !== settings.miamiMode) {
-    settings.miamiMode = miamiMode;
-    log.log(`[api] Mode Miami ${miamiMode ? "activé" : "désactivé"}`);
-    setImmediate(() => pushMiamiLive(true)); // mode coupé : la notif « en direct » disparaît
-  }
   if (newQuiet && JSON.stringify(newQuiet) !== JSON.stringify(settings.quietHours)) {
     settings.quietHours = newQuiet;
     log.log(`[api] Heures calmes ${newQuiet.enabled ? `${newQuiet.start}–${newQuiet.end}` : "désactivées"}`);
@@ -1237,7 +1219,7 @@ app.post("/app/fcm", (req, res) => {
   if (!req.appDevice) return res.status(403).json({ error: "Réservé à l'appli Android" });
   const token = String(req.body?.token ?? "");
   if (!/^[\w:-]{20,4096}$/.test(token)) return res.status(400).json({ error: "Identifiant Firebase invalide" });
-  appDevices.setFcmToken(req.appDevice.id, token, req.body?.miamiLive === true);
+  appDevices.setFcmToken(req.appDevice.id, token);
   res.json({ ok: true });
 });
 
@@ -1251,38 +1233,6 @@ app.post("/app/fcm/test", async (req, res) => {
   if (!sent) return res.status(502).json({ error: "Firebase a refusé la notification" });
   res.json({ ok: true, sent });
 });
-
-// --- Notif « Miami en direct » de l'appli native ---
-// Les chaînes miami en live sont envoyées au téléphone (message Firebase « miami »), qui tient à jour
-// une notification permanente. Envoi quand la liste change ou qu'un drop tombe, et toutes les 5 min
-// pour les spectateurs ; une liste vide fait disparaître la notification.
-let miamiSent = { key: null, at: 0 };
-function miamiSnapshot() {
-  if (!settings.miamiMode) return [];
-  return [...saved]
-    .filter((name) => groupsOf(name).some((g) => g.toLowerCase() === "miami") && live.info(name))
-    .map((name) => {
-      const info = live.info(name);
-      return { n: name, d: info.displayName || name, v: info.viewers, s: info.startedAt,
-        drop: drops.recentDropOf(name)?.at ?? null, b: drops.boostersToday(name, watchDay),
-        chat: irc.joined.has(name) }; // dans le chat ou non (sinon, les drops passent sans toi)
-    })
-    .sort((a, b) => b.v - a.v);
-}
-function pushMiamiLive(force = false) {
-  if (!nativePush.count({ miamiLive: true })) return;
-  const list = miamiSnapshot();
-  const key = JSON.stringify(list.map(({ n, drop, b, chat }) => [n, drop, b, chat]));
-  const now = Date.now();
-  const changed = key !== miamiSent.key;
-  // Rien à montrer et rien de montré : inutile d'écrire au téléphone
-  if (!list.length && miamiSent.key === "[]") return;
-  if (!force && !changed && now - miamiSent.at < 5 * 60_000) return;
-  miamiSent = { key, at: now };
-  nativePush.send({ type: "miami", channels: JSON.stringify(list), sentAt: new Date(now).toISOString() }, { miamiLive: true })
-    .catch((err) => log.error(`[fcm] Notif Miami : ${err.message}`));
-}
-setInterval(() => pushMiamiLive(), 5 * 60_000).unref();
 
 app.post("/app/devices/remove", (req, res) => {
   if (!appDevices.remove(String(req.body?.id ?? ""))) return res.status(404).json({ error: "Appareil inconnu" });

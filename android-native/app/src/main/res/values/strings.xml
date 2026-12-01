@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="widget_miami_desc">Tes chaînes miami : statut, chat et drops</string>
-    <string name="widget_compact_desc">Tes chaînes miami en un coup d\'œil</string>
+    <string name="widget_lives_desc">Favoris, chaînes à farmer ou tous les lives : statut, chat et drops</string>
+    <string name="widget_summary_desc">Favoris en live, à farmer, chats, boosters et alertes en un coup d\'œil</string>
 </resources>
