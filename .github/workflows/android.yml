@@ -26,10 +26,11 @@ jobs:
     env:
       # Les versions locales valent 1 : celles de GitHub partent de 101 pour toujours être plus récentes
       APP_VERSION_CODE: ${{ github.run_number }}00
+    # Actions épinglées par commit : un tag peut être déplacé vers du code malveillant
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
